@@ -28,14 +28,13 @@ diarization, upload, whatever you want) that runs as external commands you confi
 - **Recording**: `ffmpeg` capturing the default mic input and/or `@DEFAULT_SINK@.monitor`
   (everything currently playing), encoded to Opus (or MP3) in your recordings folder. With
   both, the file is stereo: your mic on the left channel, the call audio on the right, so the
-  transcription hooks can label who said what (see [Who said what](#who-said-what-me--them)).
+  transcription hook can label who said what (see [Who said what](#who-said-what-me--them)).
 - **Calendar cross-check (optional)**: see "Calendar backends" below.
 - **Pipeline hooks (optional)**: after a recording finishes, each configured hook is run as
   `<command> <args...> <audio_file> <metadata.json>`. This is intentionally *not* baked into the
-  Rust code — wire in Whisper, a diarizer, a summarizer, an auto-uploader, or your own script,
-  entirely outside this codebase. Ready-made transcription hooks are included, for local Whisper
-  and for cloud APIs (see [Transcription with Whisper](#transcription-with-whisper) and
-  [Transcription with a cloud API](#transcription-with-a-cloud-api)).
+  recorder — wire in Whisper, a diarizer, a summarizer, an auto-uploader, or your own script.
+  A ready-made transcription hook is included, `meeting-transcribe`, a separate binary that
+  runs local Whisper or a cloud API (see [Transcription](#transcription)).
 - **Tray icon**: a blue speech bubble when idle, red while recording. The menu shows today's
   recording count and duration, lets you force start/stop, and opens the config file or
   recordings folder. Note that force start/stop pins that state and turns off automatic
@@ -127,7 +126,7 @@ This builds a release binary and installs, for your user only (no root):
 | binary | `~/.local/bin/meeting-recorder` |
 | desktop entry | `~/.local/share/applications/meeting-recorder.desktop` |
 | systemd user service (enabled + started) | `~/.config/systemd/user/meeting-recorder.service` |
-| pipeline hook scripts | `~/.local/share/meeting-recorder/hooks/` (`whisper-transcribe.sh`, `cloud-transcribe.sh`) |
+| transcription hook | `~/.local/bin/meeting-transcribe` (plus `~/.local/share/meeting-recorder/hooks/*.sh`, wrappers for older configs) |
 
 The app installs its own icons into `~/.local/share/icons/hicolor/scalable/apps/` on startup.
 Change the binary location with `BIN_DIR=~/bin ./install.sh`. Other flags:
@@ -146,6 +145,7 @@ The call still ends up split across two files.
 ```bash
 cargo build --release
 install -Dm755 target/release/meeting-recorder ~/.local/bin/meeting-recorder
+install -Dm755 target/release/meeting-transcribe ~/.local/bin/meeting-transcribe   # transcription hook
 cp packaging/meeting-recorder.desktop ~/.local/share/applications/   # set Exec= to the binary path
 cp packaging/meeting-recorder.service ~/.config/systemd/user/        # set ExecStart= if not ~/.local/bin
 systemctl --user daemon-reload
@@ -200,9 +200,8 @@ Edit `~/.config/meeting-recorder/config.toml`. Key sections:
   channel and call audio on the right instead of mixed together; set `false` for the old
   mixed recording).
 - `[pipeline]` — commands to run after each recording, e.g. transcription. See
-  [Post-processing pipeline](#post-processing-pipeline),
-  [Transcription with Whisper](#transcription-with-whisper) and
-  [Transcription with a cloud API](#transcription-with-a-cloud-api) below.
+  [Post-processing pipeline](#post-processing-pipeline) and [Transcription](#transcription)
+  below.
 
 - `[calendar]` — set `provider = "ics"` (for KDE/local calendars) or `"google"`, plus the
   matching `[calendar.ics]` or `[calendar.google]` sub-table. See "Calendar backends" above.
@@ -228,32 +227,105 @@ After each recording is saved, every hook in `[pipeline]` runs in order as:
   `notify = false` under `[pipeline]`.
 - Hooks are killed if the app stops mid-run (service restart, logout). Re-run them by hand
   on the recording if needed.
-- The bundled transcription hooks skip a recording whose transcript files (every format in
-  `--formats`) already exist, so re-running a hook, or having both enabled, never transcribes
-  (or pays for) the same call twice. Pass `--force` to redo one. Transcripts are only moved
+- `meeting-transcribe` skips a recording whose transcript files (every format in
+  `--formats`) already exist, so re-running it never transcribes (or pays for) the same call
+  twice. Pass `--force` to redo one. Transcripts are only moved
   into place once complete, so a killed run doesn't leave a half-written file behind.
 - Because hooks run in order, later hooks can use earlier hooks' output (e.g. a summarizer
   that reads the `.txt` transcript).
 
-## Transcription with Whisper
+## Transcription
 
-`install.sh` installs a ready-made hook,
-`~/.local/share/meeting-recorder/hooks/whisper-transcribe.sh`
-([source](examples/hooks/whisper-transcribe.sh)). It writes the transcript next to the
-recording:
+`install.sh` installs `meeting-transcribe` next to `meeting-recorder` (in `~/.local/bin`)
+([source](src/bin/meeting-transcribe/)). It's a pipeline hook that transcribes a recording,
+locally with Whisper or with a cloud speech-to-text API, and writes the transcript next to it:
 
 ```
 2026-11-24_12-49-51_Google-Meet.opus
 2026-11-24_12-49-51_Google-Meet.opus.json
-2026-11-24_12-49-51_Google-Meet.txt     <- plain transcript
+2026-11-24_12-49-51_Google-Meet.txt     <- "[00:00:01] Me: ..." / "[00:00:07] Them: ..."
 2026-11-24_12-49-51_Google-Meet.srt     <- with timestamps
 ```
 
-It works with whichever of these three Whisper implementations you have installed.
+Whisper itself (or the API call, via `curl`) and `ffmpeg` run as external programs, so the
+binary stays small. `meeting-transcribe --help` lists every option.
 
-### 1. Install a Whisper implementation
+### Enable it
 
-Pick one:
+In `~/.config/meeting-recorder/config.toml`, local Whisper:
+
+```toml
+[pipeline]
+enabled = true
+
+[[pipeline.hooks]]
+name = "transcribe"
+command = "/home/you/.local/bin/meeting-transcribe"
+args = ["--model", "small", "--language", "en"]
+required = false
+```
+
+or a cloud API (see [Cloud APIs](#cloud-apis) for the key):
+
+```toml
+[[pipeline.hooks]]
+name = "transcribe"
+command = "/home/you/.local/bin/meeting-transcribe"
+args = ["--provider", "groq", "--language", "en"]
+required = false
+```
+
+`command` must be an absolute path (no `~`). Then `systemctl --user restart meeting-recorder`
+(not mid-call: it splits the recording). Config files created by a recent version already
+contain the local hook, disabled; just set `enabled = true`. Use one transcription hook, not
+two, unless you want two transcripts.
+
+Older configs that point at `~/.local/share/meeting-recorder/hooks/whisper-transcribe.sh` or
+`cloud-transcribe.sh` keep working: those are now wrappers around `meeting-transcribe` with
+the same options.
+
+### Options
+
+Put them in the hook's `args`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--backend` | `auto` | `whisper.cpp`, `faster-whisper`, `openai` (the openai-whisper CLI) or `cloud`. `auto`: cloud if `--provider` is given, otherwise the first local Whisper installed, in that order |
+| `--model` | `base` / per provider | local: `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, `.en` variants, or a ggml file path; cloud: see [providers](#supported-providers) |
+| `--language` | `auto` | spoken language code (`en`, `uk`, `de`...). Setting it avoids wrong auto-detection on calls that start quietly or in another language |
+| `--formats` | `txt,srt` (local), `txt` (cloud) | any of `txt`, `srt`, `vtt`, `json` |
+| `--speakers` | `auto` | `auto`, `on`, `off`: label who said what, see [Who said what](#who-said-what-me--them) |
+| `--speaker-names` | `Me,Them` | labels for your side and the call side |
+| `--echo` | `auto` | `auto`, `duck`, `off`: handling of call audio the mic picked up from speakers |
+| `--clean` | `on` | drop text Whisper likely made up, see [Made-up text](#made-up-text) |
+| `--min-seconds` | `10` | skip recordings shorter than this |
+| `--force` | off | transcribe (and pay) again even if the transcript files already exist |
+| `--threads` | all cores | local: CPU threads |
+| `--vad` | `auto` | local: skip silence with voice activity detection. whisper.cpp needs the VAD model file (`auto` = on when it exists); faster-whisper has it built in |
+| `--vad-model` | `<models dir>/ggml-silero-v5.1.2.bin` | whisper.cpp: path to the Silero VAD model |
+| `--provider` | `openai` | cloud: `openai`, `groq`, `openrouter` or `custom` |
+| `--base-url` | per provider | cloud: API base URL; required for `custom` (e.g. `http://192.168.1.10:8000/v1`) |
+| `--api-key-file` | `~/.config/meeting-recorder/<provider>.key` | cloud: file containing only the key |
+| `--prompt` | none | cloud: names and jargon to help spelling, e.g. `"Kubernetes, PostgreSQL, Anna Kowalski"` |
+| `--chunk-minutes` | `20` | cloud: upload in pieces of this length (`0` = whole file) |
+| `--chunk-overlap` | `10` | cloud: seconds the pieces overlap, see [Cloud APIs](#cloud-apis) |
+
+### Test it
+
+Run it by hand on an existing recording. It's the same command the app runs:
+
+```bash
+meeting-transcribe --model small \
+  ~/Recordings/meetings/<recording>.opus ~/Recordings/meetings/<recording>.opus.json
+```
+
+After the next real call, check the log for `running pipeline hook 'transcribe'` and
+`hook 'transcribe' completed in Ns`. If it failed, the log line (and the "failed"
+notification) includes the error: missing model, Whisper not on `PATH`, API error, etc.
+
+### Local Whisper
+
+`meeting-transcribe` works with whichever of these three you have installed:
 
 | Implementation | Good for | Install |
 |---|---|---|
@@ -270,7 +342,7 @@ cmake -B build && cmake --build build -j --config Release
 install -m755 build/bin/whisper-cli ~/.local/bin/
 ```
 
-whisper.cpp also needs a model file, which the hook looks for in
+whisper.cpp also needs a model file, which is looked up in
 `~/.local/share/whisper.cpp/models/` (override with `WHISPER_CPP_MODELS`, or pass a full path
 as `--model`):
 
@@ -280,19 +352,19 @@ curl -L -o ~/.local/share/whisper.cpp/models/ggml-base.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
 ```
 
-Also download the Silero voice activity detection (VAD) model (under 1 MB). With it, the hook
-cuts out silence before Whisper sees it. Without it, Whisper tends to invent text in quiet
-stretches ("Дякую за перегляд!", "Thanks for watching", fake subtitle credits) or repeat one
-line for minutes:
+Also download the Silero voice activity detection (VAD) model (under 1 MB). With it, silence
+is cut out before Whisper sees it. Without it, Whisper tends to invent text in quiet stretches
+("Дякую за перегляд!", "Thanks for watching", fake subtitle credits) or repeat one line for
+minutes:
 
 ```bash
 curl -L -o ~/.local/share/whisper.cpp/models/ggml-silero-v5.1.2.bin \
   https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
 ```
 
-The hook uses it automatically when the file is there (`--vad auto`), and always passes
-`-mc 0 -sns` to whisper.cpp, which stops repetition loops. In a test on a 3-minute clip, VAD
-removed all invented lines and halved the run time.
+It's used automatically when the file is there (`--vad auto`). whisper.cpp also always gets
+`-mc 0 -sns`, which stops repetition loops. In a test on a 3-minute clip, VAD removed all
+invented lines and halved the run time.
 
 **GPU (whisper.cpp).** On Arch/Manjaro, `sudo pacman -S ggml-vulkan` adds a Vulkan backend
 that `whisper-cli` uses automatically, including on integrated AMD graphics. On a Ryzen 7
@@ -301,81 +373,28 @@ that `whisper-cli` uses automatically, including on integrated AMD graphics. On 
 
 faster-whisper and openai-whisper download models automatically the first time they're used.
 
-The hook finds the binary on `PATH`. The systemd service's `PATH` may not include
-`~/.local/bin`, so if the log says `no Whisper found on PATH`, add
+Choosing a model: `base` is fast and fine for clear English. `small` is a good default for
+meetings. `medium` and `large-v3-turbo` are noticeably better with accents, crosstalk and
+non-English speech, but much slower on CPU; use them if you have a GPU. Only one local
+transcription runs at a time; if two calls end close together, the second waits.
+
+Whisper is found on `PATH`. The systemd service's `PATH` may not include `~/.local/bin`, so
+if the log says `no Whisper found on PATH`, add
 `Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin` to
 `~/.config/systemd/user/meeting-recorder.service` and run `systemctl --user daemon-reload`.
 
-### 2. Enable the hook
+### Cloud APIs
 
-In `~/.config/meeting-recorder/config.toml`:
-
-```toml
-[pipeline]
-enabled = true
-
-[[pipeline.hooks]]
-name = "whisper-transcribe"
-command = "/home/you/.local/share/meeting-recorder/hooks/whisper-transcribe.sh"
-args = ["--model", "small", "--language", "en"]
-required = false
-```
-
-`command` must be an absolute path (no `~`). Then `systemctl --user restart meeting-recorder`.
-Config files created by a recent version already contain this hook, disabled; just set
-`enabled = true`.
-
-Hook options (in `args`):
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--backend` | `auto` | `whisper.cpp`, `faster-whisper` or `openai`; `auto` uses the first one installed, in that order |
-| `--model` | `base` | `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`; `.en` variants (e.g. `small.en`) are faster and more accurate for English-only calls |
-| `--language` | `auto` | spoken language code (`en`, `uk`, `de`...). Setting it avoids wrong auto-detection on calls that start quietly or in another language |
-| `--threads` | all cores | CPU threads |
-| `--formats` | `txt,srt` | any of `txt,srt,vtt,json` |
-| `--min-seconds` | `10` | skip recordings shorter than this |
-| `--force` | off | transcribe again even if the transcript files already exist |
-| `--vad` | `auto` | whisper.cpp only: `on`, `off`, or `auto` (on when the VAD model file exists) |
-| `--vad-model` | `<models dir>/ggml-silero-v5.1.2.bin` | path to the Silero VAD model |
-| `--speakers` | `auto` | `auto`, `on` or `off`: label who said what, see [Who said what](#who-said-what-me--them) |
-| `--speaker-names` | `Me,Them` | labels for your side and the call side |
-| `--echo` | `auto` | `auto`, `duck` or `off`: handling of call audio the mic picked up from speakers |
-
-Choosing a model: `base` is fast and fine for clear English. `small` is a good default for
-meetings. `medium` and `large-v3-turbo` are noticeably better with accents, crosstalk and
-non-English speech, but much slower on CPU; use them if you have a GPU. Only one
-transcription runs at a time; if two calls end close together, the second waits.
-
-### 3. Test it
-
-Run the hook by hand on an existing recording. It's the same command the app runs:
-
-```bash
-~/.local/share/meeting-recorder/hooks/whisper-transcribe.sh --model small \
-  ~/Recordings/meetings/<recording>.opus ~/Recordings/meetings/<recording>.opus.json
-```
-
-After the next real call, check the log for
-`running pipeline hook 'whisper-transcribe'` and `hook 'whisper-transcribe' completed in Ns`.
-If it failed, the log line includes the script's error message (missing model, Whisper not
-on `PATH`, etc.).
-
-## Transcription with a cloud API
-
-If you'd rather not run Whisper locally, `install.sh` also installs
-`~/.local/share/meeting-recorder/hooks/cloud-transcribe.sh`
-([source](examples/hooks/cloud-transcribe.sh)). It sends the recording to a cloud
-speech-to-text API and writes `<recording>.txt` (optionally `.srt`/`.vtt`) next to it. It uses only `curl` and `ffmpeg`
-(plus `jq` or `python3` to read the response).
+With `--provider` (or `--backend cloud`) the recording is sent to a cloud speech-to-text API
+instead.
 
 > **Privacy:** this uploads the audio of everyone on the call to a third party. Make sure the
 > other participants are OK with that, and check the provider's data retention and training
-> policy. Local Whisper (above) keeps everything on your machine.
+> policy. Local Whisper keeps everything on your machine.
 
-### Supported providers
+#### Supported providers
 
-It works with any provider that offers an OpenAI-compatible `/audio/transcriptions` endpoint:
+Any provider with an OpenAI-compatible `/audio/transcriptions` endpoint:
 
 | `--provider` | Default model | Other models | API key from |
 |---|---|---|---|
@@ -398,7 +417,7 @@ Claude and most chat LLMs can't take audio input, so they can't do the transcrip
 They are good at the next step: summarizing the `.txt` transcript. Add that as another hook
 after the transcription hook.
 
-### 1. Store the API key
+#### API key
 
 Put the key in a file only you can read. Don't put it in `config.toml`, because hook
 arguments are visible in `ps`:
@@ -408,76 +427,43 @@ install -m 600 /dev/null ~/.config/meeting-recorder/openai.key   # or groq.key, 
 $EDITOR ~/.config/meeting-recorder/openai.key                     # paste the key, save
 ```
 
-The script reads `~/.config/meeting-recorder/<provider>.key` by default (override with
+`~/.config/meeting-recorder/<provider>.key` is read by default (override with
 `--api-key-file`). Without a key file it falls back to `OPENAI_API_KEY`, `GROQ_API_KEY`,
-`OPENROUTER_API_KEY` or `TRANSCRIBE_API_KEY` in the service's environment. The key is passed to `curl` through a
-private temporary file, never on the command line.
+`OPENROUTER_API_KEY` or `TRANSCRIBE_API_KEY` in the service's environment. The key is passed
+to `curl` through a private temporary file, never on the command line.
 
-### 2. Enable the hook
+#### Timestamps
 
-```toml
-[pipeline]
-enabled = true
-
-[[pipeline.hooks]]
-name = "cloud-transcribe"
-command = "/home/you/.local/share/meeting-recorder/hooks/cloud-transcribe.sh"
-args = ["--provider", "groq", "--language", "en"]
-required = false
-```
-
-Then `systemctl --user restart meeting-recorder`. Use either this hook or the local Whisper
-hook, not both, unless you want two transcripts.
-
-Hook options (in `args`):
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--provider` | `openai` | `openai`, `groq`, `openrouter` or `custom` |
-| `--model` | per provider | see the table above |
-| `--base-url` | per provider | API base URL; required for `custom` (e.g. `http://192.168.1.10:8000/v1`) |
-| `--api-key-file` | `~/.config/meeting-recorder/<provider>.key` | file containing only the key |
-| `--language` | `auto` | spoken language code (`en`, `uk`, `de`...). Setting it improves accuracy |
-| `--prompt` | none | names and jargon to help spelling, e.g. `"Kubernetes, PostgreSQL, Anna Kowalski"` |
-| `--chunk-minutes` | `20` | split the audio into pieces of this length (`0` = don't split) |
-| `--min-seconds` | `10` | skip recordings shorter than this |
-| `--formats` | `txt` | comma-separated: `txt`, `srt`, `vtt` (see below) |
-| `--speakers` | `auto` | `auto`, `on` or `off`: label who said what (needs a model with timestamps), see [Who said what](#who-said-what-me--them) |
-| `--speaker-names` | `Me,Them` | labels for your side and the call side |
-| `--echo` | `auto` | `auto`, `duck` or `off`: handling of call audio the mic picked up from speakers |
-
-**Timestamps (`srt`/`vtt`).** These are built from the API's `verbose_json` segments, with
-each chunk's segments shifted by the chunk's position in the recording, so a 1-hour call gets
-one continuous `.srt`. With `srt` or `vtt` the `.txt` also changes, to one segment per line.
-Only Whisper models return segments: `whisper-1` (OpenRouter: `openai/whisper-1`) and Groq's
-`whisper-large-v3*`. The `gpt-*-transcribe` models return plain text only, so asking them for
-`srt`/`vtt` fails before anything is uploaded. You can't have both best accuracy
-(`gpt-transcribe`) and timestamps from one run; for timestamps use
+`srt`, `vtt`, `json` and the [Me/Them split](#who-said-what-me--them) need segment
+timestamps (the API's `verbose_json`). Only Whisper models return them: `whisper-1`
+(OpenRouter: `openai/whisper-1`) and Groq's `whisper-large-v3*`. The `gpt-*-transcribe`
+models return plain text only: asking them for `srt`/`vtt`/`json` fails before anything is
+uploaded, and the transcript isn't split by speaker (a note says so). You can't have both
+best accuracy (`gpt-transcribe`) and timestamps from one run; for timestamps use
 `args = ["--provider", "openrouter", "--model", "openai/whisper-1", "--formats", "txt,srt"]`.
 
-**Upload size limits.** OpenAI and Groq's free tier accept at most 25 MB per request. The
-script re-encodes the audio to 16 kHz mono Opus (speech doesn't need more), which is roughly
-10–15 MB per hour, and uploads it in 20-minute chunks. Any length of meeting works, and each
-request stays small. The transcripts of the chunks are joined in order. A sentence that
-crosses a chunk boundary may be split or slightly garbled; raise `--chunk-minutes` if that
-bothers you.
+#### Long calls, failures and cost
 
-### 3. Test it
+- **Chunks.** OpenAI and Groq's free tier accept at most 25 MB per request. The audio is
+  re-encoded to 16 kHz mono Opus (speech doesn't need more), roughly 10–15 MB per hour, and
+  uploaded in 20-minute pieces, so any length of meeting works.
+- **Overlap.** Neighbouring pieces overlap by 10 s (`--chunk-overlap`), so a sentence cut at a
+  boundary is heard whole by one of them. The duplicate is removed when they're joined: by
+  time with timestamps, by matching the repeated words for plain-text models. In a test with
+  1-minute pieces, the joined transcript matched a single-upload run except for words Whisper
+  heard differently.
+- **Resume.** Each piece's response is kept in `~/.cache/meeting-recorder/transcribe/` until
+  the transcript is written. If a run fails part-way (network, rate limit, service restart),
+  running it again only uploads the missing pieces. `--force` starts from scratch.
+- **Cost.** The log line at the end says how much audio was uploaded, how many pieces were
+  reused, and the provider-reported cost when the API returns one (OpenRouter does):
+  `uploaded 53.2 min of audio in 3 request(s), provider-reported cost $0.2400`.
 
-```bash
-~/.local/share/meeting-recorder/hooks/cloud-transcribe.sh --provider groq \
-  ~/Recordings/meetings/<recording>.opus ~/Recordings/meetings/<recording>.opus.json
-```
-
-API errors (wrong key, quota, unsupported model) are printed by the script and show up in
-the meeting-recorder log as `hook 'cloud-transcribe' exited non-zero ...: <error>`. A failed
-run never overwrites an existing transcript.
-
-## Who said what (Me / Them)
+### Who said what (Me / Them)
 
 With `capture_mode = "both"` and `separate_channels = true` (the defaults), your mic is
-recorded on the left channel and the call audio on the right. Both transcription hooks use
-this. Each side is transcribed on its own, then the two are merged by time:
+recorded on the left channel and the call audio on the right. Each side is transcribed on its
+own, then the two are merged by time:
 
 ```
 [00:00:01] Me: Hi, can you hear me? I wanted to talk about the database migration today.
@@ -485,29 +471,47 @@ this. Each side is transcribed on its own, then the two are merged by time:
 [00:00:12] Me: Great, let's schedule the rollback test for Thursday afternoon.
 ```
 
-`.srt` cues start with `Me: ` / `Them: `, `.vtt` uses voice tags (`<v Me>`), and the local
-hook's `.json` becomes `{"segments": [{"start", "end", "speaker", "text"}]}`. Rename the
-sides with `--speaker-names "Anna,Team"`.
+`.srt` cues start with `Me: ` / `Them: `, `.vtt` uses voice tags (`<v Me>`), and `.json` is
+`{"segments": [{"start", "end", "speaker", "text"}]}` (`speaker` is null for a mixed
+recording). Rename the sides with `--speaker-names "Anna,Team"`.
 
 - **Only two sides.** "Them" is everyone else on the call. Telling the remote people apart
   needs a diarization model, which isn't built in.
-- **Older recordings** (mixed, no `channels` in the `.json`) are transcribed as before,
-  without labels. `--speakers off` does the same for new ones.
-- **Cloud**: splitting needs segment timestamps, so it works with `whisper-1` (OpenRouter:
-  `openai/whisper-1`) and Groq's `whisper-large-v3*`. With `gpt-*-transcribe` the hook prints
-  a note and writes a mixed transcript. Each side is uploaded separately, so a call costs
-  about twice as many audio minutes.
+- **Older recordings** (mixed, no `channels` in the `.json`) are transcribed without labels.
+  `--speakers off` does the same for new ones.
+- **Cloud**: needs a model with [timestamps](#timestamps). Each side is uploaded separately,
+  so a call costs about twice as many audio minutes.
 - **Speakers instead of headphones**: the mic also records the call audio, so their words
-  would be transcribed as yours too. With `--echo auto` the hook checks for that (it logs
-  `echo check: 0.85 of the call side's words also heard on the mic`). From 0.4 up, it
-  transcribes your side again with it turned down while the other side is loud. That run
-  also loses what you say while they talk, which is why it isn't done for every recording.
-  `--echo duck` always does it (one run instead of two), `--echo off` never does.
-  Echo cancellation in PipeWire (`module-echo-cancel`) avoids the problem at the source.
+  would be transcribed as yours too. With `--echo auto` this is checked (the log says
+  `echo check: 0.85 of the call side's words also heard on the mic`). From 0.4 up, your side
+  is transcribed again, turned down while the other side is loud. That also loses what you
+  say while they talk, which is why it isn't done for every recording. `--echo duck` always
+  does it (one run instead of two), `--echo off` never does. Echo cancellation in PipeWire
+  (`module-echo-cancel`) avoids the problem at the source.
 - **Order is per segment.** Whisper returns segments of a sentence or a few, so a quick
   "yeah" while the other person talks shows up after their segment, not inside it.
   Occasionally one long segment spans two of your turns.
 - **Listening**: in headphones you hear yourself on the left and the call on the right.
+
+### Made-up text
+
+Whisper learned from subtitled video, so on silence, noise or music it sometimes writes text
+nobody said. With `--clean on` (the default) these are removed, and listed in the hook's
+output (`dropped [312.0s] "Thanks for watching!" (typical invented phrase)`):
+
+- non-speech tags like `[BLANK_AUDIO]`, `(music)`, `♪`;
+- segments Whisper itself rates as probably silence (no-speech probability > 0.6 and low
+  confidence; reported by the cloud APIs, faster-whisper and openai-whisper, not whisper.cpp);
+- whole segments that are typical inventions: "Thanks for watching", "Please subscribe",
+  "Дякую за перегляд", "Продолжение следует", subtitle credits (Amara.org, DimaTorzok...);
+  "Thank you" alone is kept, people say it in meetings;
+- repetition loops ("I think I think I think ...") collapsed to one, and a segment that
+  repeats the previous one word for word dropped.
+
+This only catches the typical patterns. On pure noise without VAD, Whisper can still invent
+plausible sentences ("I'm going to go to the bathroom.") that no text rule can tell from
+speech, and whisper.cpp's token probabilities didn't separate them either. VAD is what
+prevents those: keep the VAD model installed (whisper.cpp) or `--vad auto` (faster-whisper).
 
 ## Troubleshooting
 
@@ -557,10 +561,18 @@ packaging/
   meeting-recorder.service - systemd --user unit (installed by install.sh)
   meeting-recorder.desktop - desktop entry (installed by install.sh)
 install.sh       - build + per-user install / update / uninstall
+src/bin/meeting-transcribe/ - the transcription hook binary
+  main.rs        - flow: metadata, skip/lock, Me/Them split + echo check, writing outputs
+  opts.rs        - command-line options (--help text)
+  local.rs       - whisper.cpp / faster-whisper / openai-whisper as external programs
+  cloud.rs       - OpenAI-compatible API via curl: overlapping chunks, resume cache, cost
+  segment.rs     - the transcript model (timed segments per side), merge, echo detection
+  clean.rs       - removal of text Whisper made up
+  render.rs      - txt / srt / vtt / json output
+  audio.rs       - ffmpeg helpers (channel extraction, ducking, chunks), locks, temp dirs
 examples/hooks/
-  whisper-transcribe.sh    - local Whisper transcription hook (whisper.cpp / faster-whisper / openai)
-  cloud-transcribe.sh      - cloud transcription hook (OpenAI / Groq / OpenRouter / any OpenAI-compatible API)
-  lib/transcript.sh        - shared by both: Me/Them merge, echo check, txt/srt/vtt/json output
+  whisper-transcribe.sh    - old hook path, wrapper around meeting-transcribe
+  cloud-transcribe.sh      - old hook path, wrapper around meeting-transcribe --backend cloud
 ```
 
 The tray PNGs are rendered from the SVGs. After editing an SVG, regenerate them:
