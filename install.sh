@@ -78,6 +78,9 @@ for hook in examples/hooks/*.sh; do
   install -m 755 "$hook" "$HOOK_DIR/$(basename "$hook")"
   echo "installed $HOOK_DIR/$(basename "$hook")"
 done
+# Helpers the hooks source (speaker merge, srt/vtt rendering).
+install -Dm 644 examples/hooks/lib/transcript.sh "$HOOK_DIR/lib/transcript.sh"
+echo "installed $HOOK_DIR/lib/transcript.sh"
 
 sed "s|^Exec=.*|Exec=$BIN_DIR/meeting-recorder|" packaging/meeting-recorder.desktop \
   > "$APP_DIR/meeting-recorder.desktop"

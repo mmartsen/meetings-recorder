@@ -294,6 +294,7 @@ async fn finish_recording(cfg: &Config, shared: &SharedState, rec: ActiveRecordi
     let started_at = rec.started_at;
     let confidence = rec.confidence;
     let platform = rec.platform.clone();
+    let channels = rec.channels.clone();
     let result = recorder::stop(rec).await;
 
     {
@@ -345,6 +346,7 @@ async fn finish_recording(cfg: &Config, shared: &SharedState, rec: ActiveRecordi
         confidence,
         calendar_event_title: calendar_title,
         audio_file: path.clone(),
+        channels,
     };
     match pipeline::write_metadata(&path, &meta) {
         Ok(meta_path) if cfg.pipeline.enabled => {

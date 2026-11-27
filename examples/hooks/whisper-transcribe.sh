@@ -19,6 +19,15 @@
 #                         subtitle credits). auto = on if the VAD model exists (default: auto)
 #   --vad-model PATH      Silero VAD model for whisper.cpp
 #                         (default: <models dir>/ggml-silero-v5.1.2.bin)
+#   --speakers auto|on|off  label who said what ("Me:" / "Them:"). Needs a recording made with
+#                         the mic and call audio on separate channels (the default for
+#                         capture_mode "both"); each side is transcribed on its own and the two
+#                         are merged by time. auto = on when the recording has them  (default: auto)
+#   --speaker-names A,B   names for the mic side and the call side           (default: Me,Them)
+#   --echo auto|duck|off  with speakers instead of headphones the mic also records the call,
+#                         so their words would be transcribed as yours too. auto = if that is
+#                         detected, transcribe the mic side again with it muted while they talk;
+#                         duck = always do that; off = never                 (default: auto)
 #
 # Can also be run by hand to (re)transcribe an old recording:
 #   whisper-transcribe.sh --model small rec.opus rec.opus.json
@@ -34,8 +43,14 @@ min_seconds=10
 force=0
 vad=auto
 vad_model=
+speakers=auto
+speaker_names=Me,Them
+echo=auto
 
-usage() { sed -n '2,25p' "$0" >&2; exit 2; }
+# shellcheck source=lib/transcript.sh
+source "$(dirname "$(realpath "$0")")/lib/transcript.sh"
+
+usage() { sed -n '2,34p' "$0" >&2; exit 2; }
 
 while [[ $# -gt 2 ]]; do
   case "$1" in
@@ -48,6 +63,9 @@ while [[ $# -gt 2 ]]; do
     --force) force=1; shift ;;
     --vad) vad=$2; shift 2 ;;
     --vad-model) vad_model=$2; shift 2 ;;
+    --speakers) speakers=$2; shift 2 ;;
+    --speaker-names) speaker_names=$2; shift 2 ;;
+    --echo) echo=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; usage ;;
   esac
 done
@@ -91,6 +109,23 @@ fi
 # leaves a half-written transcript that the check above would mistake for a finished one.
 place() { cp "$1" "$2.partial.$$" && mv -f "$2.partial.$$" "$2"; }
 
+# Split by speaker? The metadata lists who is on each channel ("me them") for recordings made
+# with separate channels; older/mixed recordings have no list.
+read -ra channels <<<"$(tx_meta_channels "$meta")"
+split=0
+case "$speakers" in
+  auto) [[ ${#channels[@]} -gt 1 ]] && split=1 ;;
+  on)
+    if [[ ${#channels[@]} -lt 2 ]]; then
+      echo "--speakers on: $name has no separate channels (mixed recording); use --speakers auto" >&2
+      exit 1
+    fi
+    split=1 ;;
+  off) ;;
+  *) echo "--speakers must be auto, on or off" >&2; exit 2 ;;
+esac
+case "$echo" in auto|duck|off) ;; *) echo "--echo must be auto, duck or off" >&2; exit 2 ;; esac
+
 if [[ $backend == auto ]]; then
   if have whisper-cli || have whisper-cpp; then backend=whisper.cpp
   elif have whisper-ctranslate2; then backend=faster-whisper
@@ -107,11 +142,38 @@ lock="${XDG_RUNTIME_DIR:-/tmp}/meeting-recorder-whisper.lock"
 exec 9>"$lock"
 flock 9
 
-echo "transcribing $name with $backend (model $model, language $language, vad $vad)"
+if [[ $split -eq 1 ]]; then by="by speaker: ${channels[*]}"; else by="mixed"; fi
+echo "transcribing $name with $backend (model $model, language $language, vad $vad, $by)"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 out="$work/${name%.*}"
+
+# Whisper wants 16 kHz mono WAV; recordings are Opus/MP3. to_wav OUT: both sides mixed.
+# to_wav OUT CH [DUCK_CH]: channel CH only, ducked while channel DUCK_CH is loud (see --echo).
+to_wav() {
+  if [[ $# -gt 1 ]]; then
+    ffmpeg -nostdin -v error -y -i "$audio" -filter_complex "$(tx_channel_filter "$2" "${3:-}")" \
+      -ar 16000 -c:a pcm_s16le "$1"
+  else
+    ffmpeg -nostdin -v error -y -i "$audio" -ar 16000 -ac 1 -c:a pcm_s16le "$1"
+  fi
+}
+
+# Split recordings: transcribe channel $1 into segment TSV $work/ch$1.tsv (ducked while
+# channel $2 is loud, if given). The backend variables are set in the case below.
+transcribe_channel() {
+  local wav="$work/ch$1.wav"
+  to_wav "$wav" "$1" "${2:-}"
+  if [[ $backend == whisper.cpp ]]; then
+    "$bin" -m "$model_file" -f "$wav" -l "$language" -t "$threads" -np "${flags[@]}" \
+      -oj -of "$work/ch$1"
+  else
+    "$bin" "$wav" --model "$model" --threads "$threads" "${lang_args[@]}" \
+      --output_dir "$work" --output_format json
+  fi
+  tx_segments 0 "${channels[$1]}" <"$work/ch$1.json" >"$work/ch$1.tsv"
+}
 
 case "$backend" in
   whisper.cpp)
@@ -144,17 +206,20 @@ case "$backend" in
       off) ;;
       *) echo "--vad must be auto, on or off" >&2; exit 2 ;;
     esac
-    # whisper.cpp wants 16 kHz mono WAV; recordings are Opus/MP3.
-    wav="$work/audio.wav"
-    ffmpeg -nostdin -v error -y -i "$audio" -ar 16000 -ac 1 -c:a pcm_s16le "$wav"
     IFS=, read -ra fmts <<<"$formats"
+    fmt_flags=()
     for f in "${fmts[@]}"; do
       case "$f" in
-        txt) flags+=(-otxt) ;; srt) flags+=(-osrt) ;; vtt) flags+=(-ovtt) ;; json) flags+=(-oj) ;;
+        txt) fmt_flags+=(-otxt) ;; srt) fmt_flags+=(-osrt) ;; vtt) fmt_flags+=(-ovtt) ;;
+        json) fmt_flags+=(-oj) ;;
         *) echo "unsupported format: $f" >&2; exit 2 ;;
       esac
     done
-    "$bin" -m "$model_file" -f "$wav" -l "$language" -t "$threads" -np "${flags[@]}" -of "$out"
+    if [[ $split -eq 0 ]]; then
+      to_wav "$work/audio.wav"
+      "$bin" -m "$model_file" -f "$work/audio.wav" -l "$language" -t "$threads" -np \
+        "${flags[@]}" "${fmt_flags[@]}" -of "$out"
+    fi
     ;;
 
   faster-whisper|openai)
@@ -162,14 +227,45 @@ case "$backend" in
     have "$bin" || { echo "$bin not found on PATH" >&2; exit 1; }
     lang_args=()
     [[ $language == auto ]] || lang_args=(--language "$language")
-    # Both CLIs write <name-without-ext>.<fmt> into --output_dir. Write all formats once
-    # (cheaper than one Whisper run per format); only the requested ones are placed below.
-    "$bin" "$audio" --model "$model" --threads "$threads" "${lang_args[@]}" \
-      --output_dir "$work" --output_format all
+    if [[ $split -eq 0 ]]; then
+      # Both CLIs write <name-without-ext>.<fmt> into --output_dir. Write all formats once
+      # (cheaper than one Whisper run per format); only the requested ones are placed below.
+      "$bin" "$audio" --model "$model" --threads "$threads" "${lang_args[@]}" \
+        --output_dir "$work" --output_format all
+    fi
     ;;
 
   *) echo "unknown backend: $backend" >&2; usage ;;
 esac
+
+if [[ $split -eq 1 ]]; then
+  # Each side on its own, then merged by time. Echo: with speakers instead of headphones the
+  # mic also picks up the call audio, so their words would show up as "Me" as well. If that
+  # happened (or with --echo duck), redo the mic side ducked while the call side is loud. Not
+  # done by default because ducking also drops what you say while they are talking.
+  me=$(tx_channel_index me "${channels[@]}")
+  them=$(tx_channel_index them "${channels[@]}")
+  for i in "${!channels[@]}"; do
+    if [[ $echo == duck && -n $me && -n $them && $i == "$me" ]]; then
+      transcribe_channel "$i" "$them"
+    else
+      transcribe_channel "$i"
+    fi
+  done
+  if [[ $echo == auto && -n $me && -n $them ]]; then
+    ratio=$(cat "$work/ch$me.tsv" "$work/ch$them.tsv" | tx_echo_ratio)
+    echo "echo check: ${ratio} of the call side's words also heard on the mic"
+    if awk -v r="$ratio" 'BEGIN { exit !(r >= 0.4) }'; then
+      echo "mic picks up the call audio (speakers?); transcribing the mic side again with the call side ducked"
+      transcribe_channel "$me" "$them"
+    fi
+  fi
+  cat "$work"/ch*.tsv | tx_merge >"$work/merged.tsv"
+  names=$(tx_names "$speaker_names")
+  for f in txt srt vtt json; do
+    if [[ ,$formats, == *,$f,* ]]; then tx_render "$f" "$names" <"$work/merged.tsv" >"$out.$f"; fi
+  done
+fi
 
 written=()
 for f in txt srt vtt json; do

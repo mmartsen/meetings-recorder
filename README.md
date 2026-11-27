@@ -26,7 +26,9 @@ diarization, upload, whatever you want) that runs as external commands you confi
   notification ping doesn't trigger a recording. Tunable via `confidence_threshold` and
   `min_duration_secs` in the config.
 - **Recording**: `ffmpeg` capturing the default mic input and/or `@DEFAULT_SINK@.monitor`
-  (everything currently playing), encoded to Opus (or MP3) in your recordings folder.
+  (everything currently playing), encoded to Opus (or MP3) in your recordings folder. With
+  both, the file is stereo: your mic on the left channel, the call audio on the right, so the
+  transcription hooks can label who said what (see [Who said what](#who-said-what-me--them)).
 - **Calendar cross-check (optional)**: see "Calendar backends" below.
 - **Pipeline hooks (optional)**: after a recording finishes, each configured hook is run as
   `<command> <args...> <audio_file> <metadata.json>`. This is intentionally *not* baked into the
@@ -194,7 +196,9 @@ Edit `~/.config/meeting-recorder/config.toml`. Key sections:
 - `[detection]` — add/remove known apps (`known_apps`), browser meeting-title matches
   (`browser_meeting_titles`), confidence threshold, minimum duration.
 - `[recording]` — output directory, capture mode (`mic` / `call_audio` / `both`), format
-  (`opus` / `mp3`).
+  (`opus` / `mp3`), and `separate_channels` (default `true`: with `both`, mic on the left
+  channel and call audio on the right instead of mixed together; set `false` for the old
+  mixed recording).
 - `[pipeline]` — commands to run after each recording, e.g. transcription. See
   [Post-processing pipeline](#post-processing-pipeline),
   [Transcription with Whisper](#transcription-with-whisper) and
@@ -212,7 +216,8 @@ After each recording is saved, every hook in `[pipeline]` runs in order as:
 ```
 
 - `metadata_json` is the `.json` file next to the recording: start/end time, duration,
-  platform, detection confidence, and the matched calendar event title if any.
+  platform, detection confidence, the matched calendar event title if any, and for split
+  recordings `"channels": ["me", "them"]` (who is on each audio channel; absent when mixed).
 - Hooks run in the background, so a long transcription doesn't stop the next meeting from
   being detected and recorded.
 - A hook that fails or can't be started is logged with its stderr. If it has
@@ -333,6 +338,9 @@ Hook options (in `args`):
 | `--force` | off | transcribe again even if the transcript files already exist |
 | `--vad` | `auto` | whisper.cpp only: `on`, `off`, or `auto` (on when the VAD model file exists) |
 | `--vad-model` | `<models dir>/ggml-silero-v5.1.2.bin` | path to the Silero VAD model |
+| `--speakers` | `auto` | `auto`, `on` or `off`: label who said what, see [Who said what](#who-said-what-me--them) |
+| `--speaker-names` | `Me,Them` | labels for your side and the call side |
+| `--echo` | `auto` | `auto`, `duck` or `off`: handling of call audio the mic picked up from speakers |
 
 Choosing a model: `base` is fast and fine for clear English. `small` is a good default for
 meetings. `medium` and `large-v3-turbo` are noticeably better with accents, crosstalk and
@@ -434,6 +442,9 @@ Hook options (in `args`):
 | `--chunk-minutes` | `20` | split the audio into pieces of this length (`0` = don't split) |
 | `--min-seconds` | `10` | skip recordings shorter than this |
 | `--formats` | `txt` | comma-separated: `txt`, `srt`, `vtt` (see below) |
+| `--speakers` | `auto` | `auto`, `on` or `off`: label who said what (needs a model with timestamps), see [Who said what](#who-said-what-me--them) |
+| `--speaker-names` | `Me,Them` | labels for your side and the call side |
+| `--echo` | `auto` | `auto`, `duck` or `off`: handling of call audio the mic picked up from speakers |
 
 **Timestamps (`srt`/`vtt`).** These are built from the API's `verbose_json` segments, with
 each chunk's segments shifted by the chunk's position in the recording, so a 1-hour call gets
@@ -461,6 +472,42 @@ bothers you.
 API errors (wrong key, quota, unsupported model) are printed by the script and show up in
 the meeting-recorder log as `hook 'cloud-transcribe' exited non-zero ...: <error>`. A failed
 run never overwrites an existing transcript.
+
+## Who said what (Me / Them)
+
+With `capture_mode = "both"` and `separate_channels = true` (the defaults), your mic is
+recorded on the left channel and the call audio on the right. Both transcription hooks use
+this. Each side is transcribed on its own, then the two are merged by time:
+
+```
+[00:00:01] Me: Hi, can you hear me? I wanted to talk about the database migration today.
+[00:00:07] Them: Yes, I can hear you fine, the migration is almost done.
+[00:00:12] Me: Great, let's schedule the rollback test for Thursday afternoon.
+```
+
+`.srt` cues start with `Me: ` / `Them: `, `.vtt` uses voice tags (`<v Me>`), and the local
+hook's `.json` becomes `{"segments": [{"start", "end", "speaker", "text"}]}`. Rename the
+sides with `--speaker-names "Anna,Team"`.
+
+- **Only two sides.** "Them" is everyone else on the call. Telling the remote people apart
+  needs a diarization model, which isn't built in.
+- **Older recordings** (mixed, no `channels` in the `.json`) are transcribed as before,
+  without labels. `--speakers off` does the same for new ones.
+- **Cloud**: splitting needs segment timestamps, so it works with `whisper-1` (OpenRouter:
+  `openai/whisper-1`) and Groq's `whisper-large-v3*`. With `gpt-*-transcribe` the hook prints
+  a note and writes a mixed transcript. Each side is uploaded separately, so a call costs
+  about twice as many audio minutes.
+- **Speakers instead of headphones**: the mic also records the call audio, so their words
+  would be transcribed as yours too. With `--echo auto` the hook checks for that (it logs
+  `echo check: 0.85 of the call side's words also heard on the mic`). From 0.4 up, it
+  transcribes your side again with it turned down while the other side is loud. That run
+  also loses what you say while they talk, which is why it isn't done for every recording.
+  `--echo duck` always does it (one run instead of two), `--echo off` never does.
+  Echo cancellation in PipeWire (`module-echo-cancel`) avoids the problem at the source.
+- **Order is per segment.** Whisper returns segments of a sentence or a few, so a quick
+  "yeah" while the other person talks shows up after their segment, not inside it.
+  Occasionally one long segment spans two of your turns.
+- **Listening**: in headphones you hear yourself on the left and the call on the right.
 
 ## Troubleshooting
 
@@ -513,6 +560,7 @@ install.sh       - build + per-user install / update / uninstall
 examples/hooks/
   whisper-transcribe.sh    - local Whisper transcription hook (whisper.cpp / faster-whisper / openai)
   cloud-transcribe.sh      - cloud transcription hook (OpenAI / Groq / OpenRouter / any OpenAI-compatible API)
+  lib/transcript.sh        - shared by both: Me/Them merge, echo check, txt/srt/vtt/json output
 ```
 
 The tray PNGs are rendered from the SVGs. After editing an SVG, regenerate them:

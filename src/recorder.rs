@@ -12,6 +12,9 @@ pub struct ActiveRecording {
     pub platform: Option<String>,
     /// Detection confidence at the moment recording started (what goes into metadata).
     pub confidence: u8,
+    /// Who is on each audio channel, e.g. `["me", "them"]` for a split stereo recording (left =
+    /// mic, right = call audio). `None` when the sides are mixed together.
+    pub channels: Option<Vec<String>>,
 }
 
 /// Starts capturing audio via `parec` (PulseAudio/PipeWire-pulse simple recorder) piped
@@ -43,12 +46,31 @@ pub async fn start(
     // isn't flooded; stderr is still drained below regardless.
     cmd.args(["-y", "-hide_banner", "-nostats", "-loglevel", "warning"]);
 
+    let mut channels = None;
     match cfg.capture_mode.as_str() {
         "mic" => {
             cmd.args(["-f", "pulse", "-i", "default"]);
         }
         "call_audio" => {
             cmd.args(["-f", "pulse", "-i", "@DEFAULT_SINK@.monitor"]);
+        }
+        _ if cfg.separate_channels => {
+            // "both", split: each side captured as mono (PipeWire downmixes), then joined into
+            // one stereo stream, left = mic ("me"), right = call audio ("them"). Hooks can then
+            // transcribe each side on its own and label who said what.
+            cmd.args(["-f", "pulse", "-channels", "1", "-i", "default"]);
+            cmd.args(["-f", "pulse", "-channels", "1", "-i", "@DEFAULT_SINK@.monitor"]);
+            cmd.args([
+                "-filter_complex",
+                // asetpts: restamp both sides by sample count. Without it join passes on each
+                // input's own wall-clock timestamps, which interleave out of order and make
+                // the encoder warn about non-monotonic DTS (amix restamps on its own).
+                "[0:a]asetpts=N/SR/TB[me];[1:a]asetpts=N/SR/TB[them];\
+                 [me][them]join=inputs=2:channel_layout=stereo:map=0.0-FL|1.0-FR[a]",
+                "-map",
+                "[a]",
+            ]);
+            channels = Some(vec!["me".to_string(), "them".to_string()]);
         }
         _ => {
             // "both" - two inputs mixed with amix so you get one file with both sides audible.
@@ -118,6 +140,7 @@ pub async fn start(
         started_at,
         platform,
         confidence,
+        channels,
     })
 }
 
