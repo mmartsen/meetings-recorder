@@ -49,20 +49,37 @@ impl Cloud {
     pub fn new(opts: &Opts, audio_path: &Path, work: &Path) -> Result<Cloud> {
         let provider = opts.provider.clone().unwrap_or_else(|| "openai".into());
         let (default_url, default_model, env_var) = match provider.as_str() {
-            "openai" => ("https://api.openai.com/v1", "gpt-transcribe", "OPENAI_API_KEY"),
-            "groq" => ("https://api.groq.com/openai/v1", "whisper-large-v3-turbo", "GROQ_API_KEY"),
+            "openai" => (
+                "https://api.openai.com/v1",
+                "gpt-transcribe",
+                "OPENAI_API_KEY",
+            ),
+            "groq" => (
+                "https://api.groq.com/openai/v1",
+                "whisper-large-v3-turbo",
+                "GROQ_API_KEY",
+            ),
             // OpenRouter routes to OpenAI's STT models; names need the vendor prefix. It
             // refuses audio below a $0.50 balance.
-            "openrouter" => ("https://openrouter.ai/api/v1", "openai/gpt-transcribe", "OPENROUTER_API_KEY"),
+            "openrouter" => (
+                "https://openrouter.ai/api/v1",
+                "openai/gpt-transcribe",
+                "OPENROUTER_API_KEY",
+            ),
             _ => ("", "", "TRANSCRIBE_API_KEY"),
         };
         let base_url = opts.base_url.clone().unwrap_or_else(|| default_url.into());
         let model = opts.model.clone().unwrap_or_else(|| default_model.into());
         if base_url.is_empty() || model.is_empty() {
-            return Err(crate::opts::UsageError("--provider custom needs --base-url and --model".into()).into());
+            return Err(crate::opts::UsageError(
+                "--provider custom needs --base-url and --model".into(),
+            )
+            .into());
         }
 
-        let config_dir = dirs::config_dir().unwrap_or_default().join("meeting-recorder");
+        let config_dir = dirs::config_dir()
+            .unwrap_or_default()
+            .join("meeting-recorder");
         let key_file = opts
             .api_key_file
             .clone()
@@ -76,7 +93,10 @@ impl Cloud {
             std::env::var(env_var).unwrap_or_default()
         };
         if key.is_empty() && provider != "custom" {
-            bail!("no API key: put it in {} (chmod 600) or set {env_var}", key_file.display());
+            bail!(
+                "no API key: put it in {} (chmod 600) or set {env_var}",
+                key_file.display()
+            );
         }
         let headers = if key.is_empty() {
             None
@@ -95,11 +115,19 @@ impl Cloud {
 
         let chunk_secs = opts.chunk_minutes as f64 * 60.0;
         // More than half a chunk of overlap would make chunks pointless.
-        let overlap = if chunk_secs > 0.0 { opts.chunk_overlap.min(chunk_secs / 2.0) } else { 0.0 };
+        let overlap = if chunk_secs > 0.0 {
+            opts.chunk_overlap.min(chunk_secs / 2.0)
+        } else {
+            0.0
+        };
 
         // Cache key: everything that changes what a chunk's response would be.
         let meta = std::fs::metadata(audio_path)?;
-        let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
         let canonical = std::fs::canonicalize(audio_path)?;
         let key_parts = [
             canonical.to_string_lossy().into_owned(),
@@ -149,11 +177,22 @@ impl Cloud {
 
     /// Transcribes `wav` (16 kHz mono) chunk by chunk. `tag` names the audio (mix, ch0, ...)
     /// in the cache. Untimed models give one segment per chunk spanning the chunk.
-    pub fn transcribe(&mut self, wav: &Path, work: &Path, tag: &str, speaker: Option<&str>) -> Result<Vec<Segment>> {
+    pub fn transcribe(
+        &mut self,
+        wav: &Path,
+        work: &Path,
+        tag: &str,
+        speaker: Option<&str>,
+    ) -> Result<Vec<Segment>> {
         let total = audio::duration(wav)?;
         let plan = plan_chunks(total, self.chunk_secs, self.overlap);
         if plan.len() > 1 {
-            println!("  {tag}: {} chunk(s) of up to {} min, {}s overlap", plan.len(), self.chunk_secs / 60.0, self.overlap);
+            println!(
+                "  {tag}: {} chunk(s) of up to {} min, {}s overlap",
+                plan.len(),
+                self.chunk_secs / 60.0,
+                self.overlap
+            );
         }
         std::fs::create_dir_all(&self.cache_dir)
             .with_context(|| format!("creating {}", self.cache_dir.display()))?;
@@ -161,16 +200,25 @@ impl Cloud {
         let mut responses = Vec::with_capacity(plan.len());
         for (k, &(start, end)) in plan.iter().enumerate() {
             let cached = self.cache_dir.join(format!("{tag}-{fmt}-{k:03}.json"));
-            if let Some(v) = std::fs::read_to_string(&cached).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            if let Some(v) = std::fs::read_to_string(&cached)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            {
                 self.stats.reused += 1;
                 responses.push(v);
                 continue;
             }
             let chunk = work.join(format!("{tag}-{k:03}.ogg"));
             audio::encode_chunk(wav, start, end - start, &chunk)?;
-            let body = self.post(&chunk).with_context(|| format!("chunk {} of {tag}", k + 1))?;
-            let v: Value = serde_json::from_str(&body)
-                .with_context(|| format!("API returned something that isn't JSON: {}", truncate(&body)))?;
+            let body = self
+                .post(&chunk)
+                .with_context(|| format!("chunk {} of {tag}", k + 1))?;
+            let v: Value = serde_json::from_str(&body).with_context(|| {
+                format!(
+                    "API returned something that isn't JSON: {}",
+                    truncate(&body)
+                )
+            })?;
             if self.timed && v.get("segments").is_none() {
                 bail!(
                     "no segment timestamps in the response; {} probably doesn't support verbose_json, use --formats txt",
@@ -207,25 +255,47 @@ impl Cloud {
 
     fn post(&self, chunk: &Path) -> Result<String> {
         let mut cmd = Command::new("curl");
-        cmd.args(["-sS", "--fail-with-body", "--retry", "3", "--retry-delay", "5", "--max-time", "900"]);
+        cmd.args([
+            "-sS",
+            "--fail-with-body",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "5",
+            "--max-time",
+            "900",
+        ]);
         if let Some(h) = &self.headers {
             cmd.arg("-H").arg(format!("@{}", h.display()));
         }
-        cmd.arg("-F").arg(format!("file=@{};type=audio/ogg", chunk.display()));
-        cmd.arg("--form-string").arg(format!("model={}", self.model));
+        cmd.arg("-F")
+            .arg(format!("file=@{};type=audio/ogg", chunk.display()));
+        cmd.arg("--form-string")
+            .arg(format!("model={}", self.model));
         if self.timed {
-            cmd.args(["-F", "response_format=verbose_json", "-F", "timestamp_granularities[]=segment"]);
+            cmd.args([
+                "-F",
+                "response_format=verbose_json",
+                "-F",
+                "timestamp_granularities[]=segment",
+            ]);
         } else {
             cmd.args(["-F", "response_format=json"]);
         }
         if self.language != "auto" {
             // gpt-transcribe takes a list of languages; older models a single `language`.
-            let field = if self.model.split_once('/').map_or(self.model.as_str(), |(_, m)| m).starts_with("gpt-transcribe") {
+            let field = if self
+                .model
+                .split_once('/')
+                .map_or(self.model.as_str(), |(_, m)| m)
+                .starts_with("gpt-transcribe")
+            {
                 "languages[]"
             } else {
                 "language"
             };
-            cmd.arg("--form-string").arg(format!("{field}={}", self.language));
+            cmd.arg("--form-string")
+                .arg(format!("{field}={}", self.language));
         }
         if let Some(p) = &self.prompt {
             cmd.arg("--form-string").arg(format!("prompt={p}"));
@@ -263,7 +333,11 @@ pub fn plan_chunks(total: f64, chunk_secs: f64, overlap: f64) -> Vec<(f64, f64)>
     let n = (total / chunk_secs).ceil() as usize;
     (0..n)
         .map(|k| {
-            let start = if k == 0 { 0.0 } else { k as f64 * chunk_secs - overlap };
+            let start = if k == 0 {
+                0.0
+            } else {
+                k as f64 * chunk_secs - overlap
+            };
             (start, ((k + 1) as f64 * chunk_secs).min(total))
         })
         .collect()
@@ -321,7 +395,11 @@ fn choose_cut(prev: &[Segment], next: &[Segment], start: f64, edge: f64) -> f64 
         .iter()
         .map(|s| s.start)
         .filter(|&t| t >= start - 0.01 && t <= edge + (edge - start))
-        .chain(prev.iter().map(|s| s.start).filter(|&t| t >= start && t <= edge));
+        .chain(
+            prev.iter()
+                .map(|s| s.start)
+                .filter(|&t| t >= start && t <= edge),
+        );
     candidates
         .map(|t| (cost(t), t))
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -331,7 +409,11 @@ fn choose_cut(prev: &[Segment], next: &[Segment], start: f64, edge: f64) -> f64 
 /// At least half of the shorter text's words are in the other.
 fn similar(a: &str, b: &str) -> bool {
     let (wa, wb) = (words(a), words(b));
-    let (short, long) = if wa.len() <= wb.len() { (&wa, &wb) } else { (&wb, &wa) };
+    let (short, long) = if wa.len() <= wb.len() {
+        (&wa, &wb)
+    } else {
+        (&wb, &wa)
+    };
     !short.is_empty() && short.iter().filter(|w| long.contains(w)).count() * 2 >= short.len()
 }
 
@@ -341,12 +423,18 @@ fn similar(a: &str, b: &str) -> bool {
 /// differently) the texts are kept as they are.
 pub fn stitch_text(texts: &[String]) -> Vec<String> {
     const WINDOW: usize = 80;
-    let mut out: Vec<Vec<String>> = texts.iter().map(|t| t.split_whitespace().map(String::from).collect()).collect();
+    let mut out: Vec<Vec<String>> = texts
+        .iter()
+        .map(|t| t.split_whitespace().map(String::from).collect())
+        .collect();
     for k in 1..out.len() {
         let (prev, next) = (&out[k - 1], &out[k]);
         let a0 = prev.len().saturating_sub(WINDOW);
         let a: Vec<String> = prev[a0..].iter().map(|w| words(w).join(" ")).collect();
-        let b: Vec<String> = next[..next.len().min(WINDOW)].iter().map(|w| words(w).join(" ")).collect();
+        let b: Vec<String> = next[..next.len().min(WINDOW)]
+            .iter()
+            .map(|w| words(w).join(" "))
+            .collect();
         // Longest common run of words (dynamic programming over the two windows).
         let mut best = (0, 0, 0); // (length, end in a, end in b)
         let mut row = vec![0usize; b.len() + 1];
@@ -354,7 +442,11 @@ pub fn stitch_text(texts: &[String]) -> Vec<String> {
             let mut prev_diag = 0;
             for j in 1..=b.len() {
                 let tmp = row[j];
-                row[j] = if !a[i - 1].is_empty() && a[i - 1] == b[j - 1] { prev_diag + 1 } else { 0 };
+                row[j] = if !a[i - 1].is_empty() && a[i - 1] == b[j - 1] {
+                    prev_diag + 1
+                } else {
+                    0
+                };
                 if row[j] > best.0 {
                     best = (row[j], i, j);
                 }
@@ -385,7 +477,10 @@ mod tests {
     #[test]
     fn chunk_plan_overlaps() {
         assert_eq!(plan_chunks(50.0, 1200.0, 10.0), vec![(0.0, 50.0)]);
-        assert_eq!(plan_chunks(2500.0, 1200.0, 10.0), vec![(0.0, 1200.0), (1190.0, 2400.0), (2390.0, 2500.0)]);
+        assert_eq!(
+            plan_chunks(2500.0, 1200.0, 10.0),
+            vec![(0.0, 1200.0), (1190.0, 2400.0), (2390.0, 2500.0)]
+        );
         assert_eq!(plan_chunks(2500.0, 0.0, 10.0), vec![(0.0, 2500.0)]);
     }
 
@@ -396,29 +491,58 @@ mod tests {
     #[test]
     fn timed_stitch_keeps_overlap_once() {
         // L = 100, overlap 10: cut at 95.
-        let c0 = vec![seg(70.0, 80.0, "intro"), seg(80.0, 88.0, "first part of the talk"), seg(88.0, 94.0, "then")];
+        let c0 = vec![
+            seg(70.0, 80.0, "intro"),
+            seg(80.0, 88.0, "first part of the talk"),
+            seg(88.0, 94.0, "then"),
+        ];
         let c1 = vec![
-            seg(90.0, 91.0, "of the talk"),  // chunk 1 starts mid-sentence: before the cut, dropped
-            seg(91.0, 94.0, "then"),         // same as chunk 0's, before the cut, dropped
+            seg(90.0, 91.0, "of the talk"), // chunk 1 starts mid-sentence: before the cut, dropped
+            seg(91.0, 94.0, "then"),        // same as chunk 0's, before the cut, dropped
             seg(96.0, 103.0, "next one"),
         ];
-        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0).into_iter().map(|s| s.text).collect();
-        assert_eq!(got, vec!["intro", "first part of the talk", "then", "next one"]);
+        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            got,
+            vec!["intro", "first part of the talk", "then", "next one"]
+        );
 
         // Chunk 0's last segment runs into its end (cut off); chunk 1 heard it whole.
-        let c0 = vec![seg(80.0, 92.0, "first part of the talk"), seg(92.0, 100.0, "a sentence that got")];
+        let c0 = vec![
+            seg(80.0, 92.0, "first part of the talk"),
+            seg(92.0, 100.0, "a sentence that got"),
+        ];
         let c1 = vec![
             seg(90.0, 92.0, "of the talk"),
             seg(92.5, 99.0, "a sentence that got cut in the middle"),
             seg(99.0, 105.0, "next one"),
         ];
-        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0).into_iter().map(|s| s.text).collect();
-        assert_eq!(got, vec!["first part of the talk", "a sentence that got cut in the middle", "next one"]);
+        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                "first part of the talk",
+                "a sentence that got cut in the middle",
+                "next one"
+            ]
+        );
 
         // The chunk 1 version starts after the cut and duplicates chunk 0's: keep the longer one.
         let c0 = vec![seg(93.0, 100.0, "we should ship it")];
-        let c1 = vec![seg(95.5, 99.0, "we should ship it on monday"), seg(99.0, 101.0, "agreed")];
-        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0).into_iter().map(|s| s.text).collect();
+        let c1 = vec![
+            seg(95.5, 99.0, "we should ship it on monday"),
+            seg(99.0, 101.0, "agreed"),
+        ];
+        let got: Vec<String> = stitch_timed(vec![c0, c1], 100.0, 10.0)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
         assert_eq!(got, vec!["we should ship it on monday", "agreed"]);
     }
 
@@ -426,12 +550,33 @@ mod tests {
     fn timed_stitch_long_segment_at_chunk_start() {
         // Seen with whisper.cpp: chunk 1 (from 50 s) returns one 25 s segment starting at its
         // very beginning; chunk 0's last segment runs into its end at 60 s, cut off.
-        let c0 = vec![seg(46.8, 50.5, "Next, the offsite in March."), seg(50.5, 60.0, "The venue is booked and the agenda will include a hackathon on")];
-        let c1 = vec![seg(50.0, 75.1, "The venue is booked and the agenda will include a hackathon on the second day."), seg(75.1, 80.9, "The fix is deployed.")];
-        let got: Vec<String> = stitch_timed(vec![c0, c1], 60.0, 10.0).into_iter().map(|s| s.text).collect();
+        let c0 = vec![
+            seg(46.8, 50.5, "Next, the offsite in March."),
+            seg(
+                50.5,
+                60.0,
+                "The venue is booked and the agenda will include a hackathon on",
+            ),
+        ];
+        let c1 = vec![
+            seg(
+                50.0,
+                75.1,
+                "The venue is booked and the agenda will include a hackathon on the second day.",
+            ),
+            seg(75.1, 80.9, "The fix is deployed."),
+        ];
+        let got: Vec<String> = stitch_timed(vec![c0, c1], 60.0, 10.0)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
         assert_eq!(
             got,
-            vec!["Next, the offsite in March.", "The venue is booked and the agenda will include a hackathon on the second day.", "The fix is deployed."]
+            vec![
+                "Next, the offsite in March.",
+                "The venue is booked and the agenda will include a hackathon on the second day.",
+                "The fix is deployed."
+            ]
         );
     }
 

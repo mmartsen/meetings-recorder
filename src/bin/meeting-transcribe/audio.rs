@@ -57,16 +57,33 @@ pub fn to_wav(audio: &Path, sel: Sel, out: &Path) -> Result<()> {
 /// Groq and OpenRouter as .ogg).
 pub fn encode_chunk(wav: &Path, start: f64, len: f64, out: &Path) -> Result<()> {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-v", "error", "-y", "-ss", &format!("{start:.3}"), "-t", &format!("{len:.3}"), "-i"])
-        .arg(wav)
-        .args(["-c:a", "libopus", "-b:a", "24k"])
-        .arg(out);
+    cmd.args([
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-ss",
+        &format!("{start:.3}"),
+        "-t",
+        &format!("{len:.3}"),
+        "-i",
+    ])
+    .arg(wav)
+    .args(["-c:a", "libopus", "-b:a", "24k"])
+    .arg(out);
     run(&mut cmd).context("encoding an upload chunk")
 }
 
 pub fn duration(path: &Path) -> Result<f64> {
     let out = Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
         .arg(path)
         .output()
         .context("running ffprobe")?;
@@ -79,9 +96,15 @@ pub fn duration(path: &Path) -> Result<f64> {
 /// Runs a command whose stderr we only want on failure.
 pub fn run(cmd: &mut Command) -> Result<()> {
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let out = cmd.output().with_context(|| format!("running {program} (is it installed?)"))?;
+    let out = cmd
+        .output()
+        .with_context(|| format!("running {program} (is it installed?)"))?;
     if !out.status.success() {
-        bail!("{program} failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "{program} failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -105,7 +128,8 @@ impl TempDir {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
-        let dir = std::env::temp_dir().join(format!("meeting-transcribe-{}-{nanos}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("meeting-transcribe-{}-{nanos}", std::process::id()));
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&dir)
@@ -160,7 +184,11 @@ impl Lock {
             .with_context(|| format!("opening lock {}", path.display()))?;
         // SAFETY: flock on a file descriptor we own; released when the file is closed.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            bail!("locking {}: {}", path.display(), std::io::Error::last_os_error());
+            bail!(
+                "locking {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            );
         }
         Ok(Lock(file))
     }

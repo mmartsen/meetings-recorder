@@ -244,7 +244,9 @@ impl Opts {
                     let mut fmts = Vec::new();
                     for f in v.split(',').map(str::trim).filter(|f| !f.is_empty()) {
                         let Some(fmt) = Format::ALL.into_iter().find(|x| x.ext() == f) else {
-                            return usage(format!("unsupported format: {f} (use txt, srt, vtt, json)"));
+                            return usage(format!(
+                                "unsupported format: {f} (use txt, srt, vtt, json)"
+                            ));
                         };
                         if !fmts.contains(&fmt) {
                             fmts.push(fmt);
@@ -286,7 +288,12 @@ impl Opts {
             match o.backend {
                 Backend::Auto => o.backend = Backend::Cloud,
                 Backend::Cloud => {}
-                b => return usage(format!("--provider is for cloud, not --backend {}", b.name())),
+                b => {
+                    return usage(format!(
+                        "--provider is for cloud, not --backend {}",
+                        b.name()
+                    ))
+                }
             }
         }
         if o.chunk_overlap < 0.0 {
@@ -323,7 +330,16 @@ mod tests {
 
     #[test]
     fn positional_and_flags() {
-        let o = parse(&["--backend", "whisper.cpp", "--formats", "txt,srt,txt", "--force", "a.opus", "a.opus.json"]).unwrap();
+        let o = parse(&[
+            "--backend",
+            "whisper.cpp",
+            "--formats",
+            "txt,srt,txt",
+            "--force",
+            "a.opus",
+            "a.opus.json",
+        ])
+        .unwrap();
         assert_eq!(o.backend, Backend::WhisperCpp);
         assert_eq!(o.formats, Some(vec![Format::Txt, Format::Srt]));
         assert!(o.force);
@@ -340,9 +356,17 @@ mod tests {
 
     #[test]
     fn bad_input_is_a_usage_error() {
-        for args in [&["a"][..], &["--formats", "doc", "a", "b"], &["--model", "a", "b"], &["--bogus", "x", "a", "b"]] {
+        for args in [
+            &["a"][..],
+            &["--formats", "doc", "a", "b"],
+            &["--model", "a", "b"],
+            &["--bogus", "x", "a", "b"],
+        ] {
             let err = parse(args).unwrap_err();
-            assert!(err.downcast_ref::<UsageError>().is_some(), "{args:?}: {err}");
+            assert!(
+                err.downcast_ref::<UsageError>().is_some(),
+                "{args:?}: {err}"
+            );
         }
     }
 }

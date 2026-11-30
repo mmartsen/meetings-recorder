@@ -59,7 +59,14 @@ pub async fn start(
             // one stereo stream, left = mic ("me"), right = call audio ("them"). Hooks can then
             // transcribe each side on its own and label who said what.
             cmd.args(["-f", "pulse", "-channels", "1", "-i", "default"]);
-            cmd.args(["-f", "pulse", "-channels", "1", "-i", "@DEFAULT_SINK@.monitor"]);
+            cmd.args([
+                "-f",
+                "pulse",
+                "-channels",
+                "1",
+                "-i",
+                "@DEFAULT_SINK@.monitor",
+            ]);
             cmd.args([
                 "-filter_complex",
                 // asetpts: restamp both sides by sample count. Without it join passes on each

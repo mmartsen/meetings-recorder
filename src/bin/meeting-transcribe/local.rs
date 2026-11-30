@@ -68,7 +68,11 @@ impl Local {
 
     fn setup_whisper_cpp(&mut self, opts: &Opts) -> Result<()> {
         let models_dir = std::env::var_os("WHISPER_CPP_MODELS").map_or_else(
-            || dirs::data_dir().unwrap_or_default().join("whisper.cpp/models"),
+            || {
+                dirs::data_dir()
+                    .unwrap_or_default()
+                    .join("whisper.cpp/models")
+            },
             PathBuf::from,
         );
         let mut file = PathBuf::from(&self.model);
@@ -95,7 +99,11 @@ impl Local {
         match opts.vad {
             Switch::Off => {}
             _ if vad_model.is_file() => {
-                self.flags.extend(["--vad".into(), "-vm".into(), vad_model.to_string_lossy().into_owned()]);
+                self.flags.extend([
+                    "--vad".into(),
+                    "-vm".into(),
+                    vad_model.to_string_lossy().into_owned(),
+                ]);
                 self.vad_on = true;
             }
             Switch::On => bail!(
@@ -114,17 +122,29 @@ impl Local {
     pub fn describe(&self) -> String {
         let model = Path::new(&self.model)
             .file_stem()
-            .map_or(self.model.clone(), |s| s.to_string_lossy().trim_start_matches("ggml-").to_string());
+            .map_or(self.model.clone(), |s| {
+                s.to_string_lossy().trim_start_matches("ggml-").to_string()
+            });
         let vad = if self.backend != Backend::OpenaiWhisper {
             format!(", vad {}", if self.vad_on { "on" } else { "off" })
         } else {
             String::new()
         };
-        format!("{} (model {model}, language {}{vad})", self.backend.name(), self.language)
+        format!(
+            "{} (model {model}, language {}{vad})",
+            self.backend.name(),
+            self.language
+        )
     }
 
     /// Transcribes `wav`, using `work/<tag>*` for Whisper's output files.
-    pub fn transcribe(&self, wav: &Path, work: &Path, tag: &str, speaker: Option<&str>) -> Result<Vec<Segment>> {
+    pub fn transcribe(
+        &self,
+        wav: &Path,
+        work: &Path,
+        tag: &str,
+        speaker: Option<&str>,
+    ) -> Result<Vec<Segment>> {
         let json_path = match self.backend {
             Backend::WhisperCpp => {
                 let of = work.join(tag);
@@ -147,7 +167,12 @@ impl Local {
                 std::fs::create_dir_all(&out_dir)?;
                 let mut cmd = Command::new(&self.bin);
                 cmd.arg(wav)
-                    .args(["--model", &self.model, "--threads", &self.threads.to_string()])
+                    .args([
+                        "--model",
+                        &self.model,
+                        "--threads",
+                        &self.threads.to_string(),
+                    ])
                     .args(&self.flags)
                     .arg("--output_dir")
                     .arg(&out_dir)
@@ -155,7 +180,9 @@ impl Local {
                 if self.language != "auto" {
                     cmd.args(["--language", &self.language]);
                 }
-                let status = cmd.status().with_context(|| format!("running {}", self.bin.display()))?;
+                let status = cmd
+                    .status()
+                    .with_context(|| format!("running {}", self.bin.display()))?;
                 if !status.success() {
                     bail!("{} failed ({status})", self.bin.display());
                 }
@@ -165,8 +192,8 @@ impl Local {
         };
         let text = std::fs::read_to_string(&json_path)
             .with_context(|| format!("Whisper produced no output at {}", json_path.display()))?;
-        let value: serde_json::Value =
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", json_path.display()))?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("parsing {}", json_path.display()))?;
         from_whisper_json(&value, 0.0, speaker)
     }
 }

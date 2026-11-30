@@ -70,7 +70,10 @@ pub fn clean(segs: Vec<Segment>, report: &mut Report) -> Vec<Segment> {
         if w.len() >= 3 {
             if let Some(prev) = out.iter().rev().find(|p| p.speaker == s.speaker) {
                 if words(&prev.text) == w {
-                    report.dropped.push(Dropped { segment: s, reason: "repeat of the previous segment" });
+                    report.dropped.push(Dropped {
+                        segment: s,
+                        reason: "repeat of the previous segment",
+                    });
                     continue;
                 }
             }
@@ -82,8 +85,13 @@ pub fn clean(segs: Vec<Segment>, report: &mut Report) -> Vec<Segment> {
 
 fn made_up(s: &Segment) -> Option<&'static str> {
     let t = s.text.trim();
-    let wrapped = |open: char, close: char| t.len() >= 2 && t.starts_with(open) && t.ends_with(close);
-    if wrapped('[', ']') || wrapped('(', ')') || wrapped('*', '*') || t.chars().all(|c| !c.is_alphanumeric()) {
+    let wrapped =
+        |open: char, close: char| t.len() >= 2 && t.starts_with(open) && t.ends_with(close);
+    if wrapped('[', ']')
+        || wrapped('(', ')')
+        || wrapped('*', '*')
+        || t.chars().all(|c| !c.is_alphanumeric())
+    {
         return Some("non-speech tag");
     }
     // Whisper's own rule for "this was silence": likely no speech AND low confidence.
@@ -188,8 +196,14 @@ mod tests {
         assert_eq!(collapse_repeats("a b c d e").as_deref(), None);
         assert_eq!(collapse_repeats("ok ok ok ok ok ok").as_deref(), Some("ok"));
         let s = "I'm not sure if I'll be able to do it right now, but";
-        assert_eq!(collapse_repeats(&format!("{s} {s} {s} right now.")), Some(format!("{s} right now.")));
-        assert_eq!(collapse_repeats(&format!("{s} {s} done")), Some(format!("{s} done")));
+        assert_eq!(
+            collapse_repeats(&format!("{s} {s} {s} right now.")),
+            Some(format!("{s} right now."))
+        );
+        assert_eq!(
+            collapse_repeats(&format!("{s} {s} done")),
+            Some(format!("{s} done"))
+        );
         assert_eq!(collapse_repeats("we can we can do it"), None);
     }
 
@@ -197,7 +211,13 @@ mod tests {
     fn drops_repeated_segments_per_speaker() {
         let mut me = seg(2.0, "We need to test the rollback.");
         me.speaker = Some("me".into());
-        let segs = vec![seg(0.0, "We need to test the rollback."), me, seg(4.0, "We need to test the rollback"), seg(6.0, "Yes."), seg(8.0, "Yes.")];
+        let segs = vec![
+            seg(0.0, "We need to test the rollback."),
+            me,
+            seg(4.0, "We need to test the rollback"),
+            seg(6.0, "Yes."),
+            seg(8.0, "Yes."),
+        ];
         let mut r = Report::default();
         let kept = clean(segs, &mut r);
         assert_eq!(kept.len(), 4); // the "them" repeat goes; "me" and short "Yes." stay

@@ -53,7 +53,12 @@ fn txt(segs: &[Segment], names: &Names) -> String {
                 if current.is_some() {
                     out.push('\n');
                 }
-                out.push_str(&format!("[{}] {}: {}", &timestamp(s.start, ".")[..8], names.get(k), s.text));
+                out.push_str(&format!(
+                    "[{}] {}: {}",
+                    &timestamp(s.start, ".")[..8],
+                    names.get(k),
+                    s.text
+                ));
                 current = Some(k);
             }
         }
@@ -75,7 +80,11 @@ fn cues(segs: &[Segment], names: &Names, sep: &str) -> String {
         if !vtt {
             out.push_str(&format!("{}\n", i + 1));
         }
-        out.push_str(&format!("{} --> {}\n", timestamp(s.start, sep), timestamp(s.end, sep)));
+        out.push_str(&format!(
+            "{} --> {}\n",
+            timestamp(s.start, sep),
+            timestamp(s.end, sep)
+        ));
         match s.speaker.as_deref() {
             Some(k) if vtt => out.push_str(&format!("<v {}>", names.get(k))),
             Some(k) => out.push_str(&format!("{}: ", names.get(k))),
@@ -133,7 +142,10 @@ mod tests {
     use super::*;
 
     fn names() -> Names {
-        Names { me: "Me".into(), them: "Anna".into() }
+        Names {
+            me: "Me".into(),
+            them: "Anna".into(),
+        }
     }
 
     fn segs() -> Vec<Segment> {
@@ -150,7 +162,10 @@ mod tests {
             render(Format::Txt, &segs(), &names()),
             "[00:00:01] Me: Hi. Can you hear me?\n[01:02:05] Anna: Yes \"loud\" and clear.\n"
         );
-        let plain = vec![Segment::new(0.0, 1.0, None, "one"), Segment::new(1.0, 2.0, None, "two")];
+        let plain = vec![
+            Segment::new(0.0, 1.0, None, "one"),
+            Segment::new(1.0, 2.0, None, "two"),
+        ];
         assert_eq!(render(Format::Txt, &plain, &names()), "one\ntwo\n");
     }
 
@@ -159,12 +174,16 @@ mod tests {
         let srt = render(Format::Srt, &segs()[..1], &names());
         assert_eq!(srt, "1\n00:00:01,030 --> 00:00:04,000\nMe: Hi.\n\n");
         let vtt = render(Format::Vtt, &segs()[2..], &names());
-        assert_eq!(vtt, "WEBVTT\n\n01:02:05.500 --> 01:02:07.000\n<v Anna>Yes \"loud\" and clear.\n\n");
+        assert_eq!(
+            vtt,
+            "WEBVTT\n\n01:02:05.500 --> 01:02:07.000\n<v Anna>Yes \"loud\" and clear.\n\n"
+        );
     }
 
     #[test]
     fn json_is_valid() {
-        let v: serde_json::Value = serde_json::from_str(&render(Format::Json, &segs(), &names())).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&render(Format::Json, &segs(), &names())).unwrap();
         assert_eq!(v["segments"][2]["speaker"], "Anna");
         assert_eq!(v["segments"][2]["text"], "Yes \"loud\" and clear.");
         assert_eq!(v["segments"][0]["start"], 1.03);

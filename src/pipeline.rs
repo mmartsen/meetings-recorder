@@ -88,8 +88,7 @@ pub async fn run_hooks(cfg: &PipelineConfig, audio_file: &Path, metadata_file: &
                     } else {
                         detail
                     };
-                    notify_failure(&hook.name, &file_name, &detail, hook.required, remaining)
-                        .await;
+                    notify_failure(&hook.name, &file_name, &detail, hook.required, remaining).await;
                 }
                 if hook.required {
                     break;
@@ -99,8 +98,7 @@ pub async fn run_hooks(cfg: &PipelineConfig, audio_file: &Path, metadata_file: &
                 tracing::warn!("hook '{}' failed to launch: {}", hook.name, e);
                 if cfg.notify {
                     let detail = format!("failed to launch {}: {e}", hook.command);
-                    notify_failure(&hook.name, &file_name, &detail, hook.required, remaining)
-                        .await;
+                    notify_failure(&hook.name, &file_name, &detail, hook.required, remaining).await;
                 }
                 if hook.required {
                     break;
@@ -115,8 +113,12 @@ async fn notify_failure(hook: &str, file: &str, detail: &str, required: bool, re
     if required && remaining > 0 {
         body.push_str(&format!("\nSkipped {remaining} later hook(s)."));
     }
-    crate::notify_with_urgency(&format!("{hook} failed"), &body, notify_rust::Urgency::Critical)
-        .await;
+    crate::notify_with_urgency(
+        &format!("{hook} failed"),
+        &body,
+        notify_rust::Urgency::Critical,
+    )
+    .await;
 }
 
 /// Last `n` non-empty lines of a hook's stderr: the error is usually at the end, after

@@ -23,7 +23,11 @@ fn main() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("meeting-transcribe: {e:#}");
-                if e.downcast_ref::<UsageError>().is_some() { 2 } else { 1 }
+                if e.downcast_ref::<UsageError>().is_some() {
+                    2
+                } else {
+                    1
+                }
             }
         },
         Err(e) => {
@@ -47,7 +51,13 @@ impl Engine {
         }
     }
 
-    fn transcribe(&mut self, audio_path: &Path, sel: Sel, speaker: Option<&str>, work: &Path) -> Result<Vec<Segment>> {
+    fn transcribe(
+        &mut self,
+        audio_path: &Path,
+        sel: Sel,
+        speaker: Option<&str>,
+        work: &Path,
+    ) -> Result<Vec<Segment>> {
         let tag = sel.tag();
         let wav = work.join(format!("{tag}.wav"));
         audio::to_wav(audio_path, sel, &wav)?;
@@ -77,7 +87,11 @@ fn read_meta(path: &Path) -> Meta {
         duration_secs: v["duration_secs"].as_i64(),
         channels: v["channels"]
             .as_array()
-            .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default(),
     }
 }
@@ -87,7 +101,11 @@ fn run(opts: &Opts) -> Result<()> {
     if !audio_path.is_file() {
         bail!("audio file not found: {}", audio_path.display());
     }
-    let name = audio_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = audio_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let meta = read_meta(&opts.meta);
 
     // Skip short recordings (test calls, false starts).
@@ -102,27 +120,38 @@ fn run(opts: &Opts) -> Result<()> {
     if !cloud {
         local::check_opts(opts)?;
     }
-    let formats: Vec<Format> = opts
-        .formats
-        .clone()
-        .unwrap_or_else(|| if cloud { vec![Format::Txt] } else { vec![Format::Txt, Format::Srt] });
+    let formats: Vec<Format> = opts.formats.clone().unwrap_or_else(|| {
+        if cloud {
+            vec![Format::Txt]
+        } else {
+            vec![Format::Txt, Format::Srt]
+        }
+    });
 
     let dir = audio_path.parent().unwrap_or(Path::new("."));
-    let stem = audio_path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let stem = audio_path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let output = |f: Format| -> PathBuf { dir.join(format!("{stem}.{}", f.ext())) };
 
     // One run per recording at a time (a pipeline run and a manual re-run), keyed on the
     // resolved path so relative and absolute invocations share the lock.
     let canonical = std::fs::canonicalize(audio_path)?;
-    let _recording_lock = Lock::acquire(
-        &audio::runtime_dir().join(format!("meeting-recorder-transcribe-{}.lock", audio::hash_hex(&[&canonical.to_string_lossy()]))),
-    )?;
+    let _recording_lock = Lock::acquire(&audio::runtime_dir().join(format!(
+        "meeting-recorder-transcribe-{}.lock",
+        audio::hash_hex(&[&canonical.to_string_lossy()])
+    )))?;
 
     // Already transcribed? Outputs are only ever moved into place complete, so an existing
     // file means a previous run finished (an empty one is a recording with no speech).
     if !opts.force && formats.iter().all(|&f| output(f).exists()) {
         let list: Vec<&str> = formats.iter().map(|f| f.ext()).collect();
-        println!("skipping {name}: already transcribed ({} exist; use --force to redo)", list.join(","));
+        println!(
+            "skipping {name}: already transcribed ({} exist; use --force to redo)",
+            list.join(",")
+        );
         return Ok(());
     }
     let work = TempDir::new()?;
@@ -139,7 +168,11 @@ fn run(opts: &Opts) -> Result<()> {
     };
     if !has_timestamps {
         if let Some(f) = formats.iter().find(|f| f.needs_timestamps()) {
-            let model = if let Engine::Cloud(c) = &engine { c.model.clone() } else { String::new() };
+            let model = if let Engine::Cloud(c) = &engine {
+                c.model.clone()
+            } else {
+                String::new()
+            };
             return Err(UsageError(format!(
                 "{model} can't return timestamps, so it can't produce {}; use --model whisper-1 \
                  (openrouter: openai/whisper-1) or --formats txt",
@@ -161,7 +194,10 @@ fn run(opts: &Opts) -> Result<()> {
         _ if !has_timestamps => {
             let model = engine.describe();
             if opts.speakers == Switch::On {
-                return Err(UsageError(format!("--speakers on: {model} can't return timestamps; use e.g. --model whisper-1")).into());
+                return Err(UsageError(format!(
+                    "--speakers on: {model} can't return timestamps; use e.g. --model whisper-1"
+                ))
+                .into());
             }
             println!("note: {model} has no timestamps, so the transcript isn't split by speaker (use e.g. --model whisper-1 for that)");
             false
@@ -179,15 +215,27 @@ fn run(opts: &Opts) -> Result<()> {
     // One local transcription at a time: Whisper saturates the CPU/GPU, and two calls can end
     // close together. Cloud runs don't need it.
     let _whisper_lock = match engine {
-        Engine::Local(_) => Some(Lock::acquire(&audio::runtime_dir().join("meeting-recorder-whisper.lock"))?),
+        Engine::Local(_) => Some(Lock::acquire(
+            &audio::runtime_dir().join("meeting-recorder-whisper.lock"),
+        )?),
         Engine::Cloud(_) => None,
     };
 
-    let by = if split { format!("by speaker: {}", meta.channels.join(" ")) } else { "mixed".into() };
+    let by = if split {
+        format!("by speaker: {}", meta.channels.join(" "))
+    } else {
+        "mixed".into()
+    };
     println!("transcribing {name} with {}, {by}", engine.describe());
 
     let mut report = clean::Report::default();
-    let mut tidy = |segs: Vec<Segment>| if opts.clean { clean::clean(segs, &mut report) } else { segs };
+    let mut tidy = |segs: Vec<Segment>| {
+        if opts.clean {
+            clean::clean(segs, &mut report)
+        } else {
+            segs
+        }
+    };
 
     let segments: Vec<Segment> = if split {
         let me = meta.channels.iter().position(|c| c == "me");
@@ -210,7 +258,12 @@ fn run(opts: &Opts) -> Result<()> {
             println!("echo check: {ratio:.2} of the call side's words also heard on the mic");
             if ratio >= 0.4 {
                 println!("mic picks up the call audio (speakers?); transcribing the mic side again with the call side ducked");
-                sides[m] = engine.transcribe(audio_path, Sel::Ducked { ch: m, side: t }, Some("me"), work.path())?;
+                sides[m] = engine.transcribe(
+                    audio_path,
+                    Sel::Ducked { ch: m, side: t },
+                    Some("me"),
+                    work.path(),
+                )?;
             }
         }
         segment::merge(sides.into_iter().flat_map(&mut tidy).collect())
@@ -226,11 +279,17 @@ fn run(opts: &Opts) -> Result<()> {
             report.collapsed
         );
         for d in &report.dropped {
-            println!("  dropped [{:.1}s] {:?} ({})", d.segment.start, d.segment.text, d.reason);
+            println!(
+                "  dropped [{:.1}s] {:?} ({})",
+                d.segment.start, d.segment.text, d.reason
+            );
         }
     }
 
-    let names = render::Names { me: opts.speaker_names.0.clone(), them: opts.speaker_names.1.clone() };
+    let names = render::Names {
+        me: opts.speaker_names.0.clone(),
+        them: opts.speaker_names.1.clone(),
+    };
     let mut written = Vec::new();
     for &f in &formats {
         let path = output(f);
@@ -240,9 +299,16 @@ fn run(opts: &Opts) -> Result<()> {
 
     if let Engine::Cloud(c) = &engine {
         let s = &c.stats;
-        let mut line = format!("uploaded {:.1} min of audio in {} request(s)", s.uploaded_secs / 60.0, s.requests);
+        let mut line = format!(
+            "uploaded {:.1} min of audio in {} request(s)",
+            s.uploaded_secs / 60.0,
+            s.requests
+        );
         if s.reused > 0 {
-            line.push_str(&format!(", {} chunk(s) reused from an earlier attempt", s.reused));
+            line.push_str(&format!(
+                ", {} chunk(s) reused from an earlier attempt",
+                s.reused
+            ));
         }
         if let Some(cost) = s.cost {
             line.push_str(&format!(", provider-reported cost ${cost:.4}"));
