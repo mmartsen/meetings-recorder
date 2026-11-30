@@ -16,6 +16,10 @@ pub struct RecordingMetadata {
     /// Populated only if calendar cross-check was enabled and matched an event.
     pub calendar_event_title: Option<String>,
     pub audio_file: PathBuf,
+    /// Who is on each audio channel (`["me", "them"]` = left is the mic, right the call audio).
+    /// Absent when both sides are mixed, as in older recordings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channels: Option<Vec<String>>,
 }
 
 pub fn write_metadata(path: &Path, meta: &RecordingMetadata) -> anyhow::Result<PathBuf> {

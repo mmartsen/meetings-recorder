@@ -54,10 +54,14 @@ pub struct TitleMatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordingConfig {
     pub output_dir: PathBuf,
-    /// "mic", "call_audio", or "both" (mixed into one file)
+    /// "mic", "call_audio", or "both" (mic + call audio in one file)
     pub capture_mode: String,
     /// ffmpeg container/codec, e.g. "opus" (ogg) or "mp3"
     pub format: String,
+    /// With capture_mode "both": keep the mic on the left channel and the call audio on the
+    /// right (stereo) instead of mixing them, so transcription hooks can tell "Me" from "Them".
+    #[serde(default = "default_true")]
+    pub separate_channels: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,20 +191,18 @@ impl Default for Config {
                 output_dir: default_output_dir(),
                 capture_mode: "both".into(),
                 format: "opus".into(),
+                separate_channels: true,
             },
             pipeline: PipelineConfig {
                 enabled: false,
                 notify: true,
                 hooks: vec![
-                    // Example (pipeline is disabled by default): Whisper transcription via the
-                    // wrapper script ./install.sh installs. See README "Transcription with
-                    // Whisper".
+                    // Example (pipeline is disabled by default): local Whisper transcription
+                    // with the meeting-transcribe binary installed next to this one. See
+                    // README "Transcription".
                     PipelineHook {
-                        name: "whisper-transcribe".into(),
-                        command: default_hooks_dir()
-                            .join("whisper-transcribe.sh")
-                            .to_string_lossy()
-                            .into_owned(),
+                        name: "transcribe".into(),
+                        command: default_transcribe_bin().to_string_lossy().into_owned(),
                         args: vec!["--model".into(), "base".into()],
                         required: false,
                     },
@@ -223,12 +225,12 @@ impl Default for Config {
     }
 }
 
-/// Where ./install.sh puts the bundled hook scripts (examples/hooks/).
-fn default_hooks_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("meeting-recorder")
-        .join("hooks")
+/// meeting-transcribe, installed by ./install.sh next to this binary.
+fn default_transcribe_bin() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("meeting-transcribe")))
+        .unwrap_or_else(|| PathBuf::from("meeting-transcribe"))
 }
 
 fn default_output_dir() -> PathBuf {
