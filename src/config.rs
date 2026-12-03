@@ -183,6 +183,12 @@ impl Default for Config {
                         title_match: "app.slack.com".into(),
                         platform: "Slack (huddle)".into(),
                     },
+                    // WhatsApp Web's tab title is "WhatsApp" (or "(3) WhatsApp") with or without
+                    // a call, so this also fires for voice messages longer than min_duration.
+                    TitleMatch {
+                        title_match: "whatsapp".into(),
+                        platform: "WhatsApp (web)".into(),
+                    },
                 ],
                 min_duration_secs: 12,
                 confidence_threshold: 60,

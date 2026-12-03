@@ -163,6 +163,18 @@ mod tests {
     }
 
     #[test]
+    fn detects_whatsapp_web_call() {
+        let cfg = Config::default().detection;
+        let snap = AudioSnapshot {
+            mic_users: vec![ff("WhatsApp")],
+            audio_producers: vec![ff("WhatsApp"), ff("WhatsApp")],
+        };
+        let d = detect(&snap, &cfg);
+        assert_eq!(d.platform.as_deref(), Some("WhatsApp (web)"));
+        assert!(d.confidence >= cfg.confidence_threshold, "{d:?}");
+    }
+
+    #[test]
     fn browser_without_meeting_tab_stays_below_threshold() {
         let cfg = Config::default().detection;
         let snap = AudioSnapshot {
